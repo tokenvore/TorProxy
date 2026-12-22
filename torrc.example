@@ -1,0 +1,25 @@
+# TorProxy Tor configuration template.
+# Copy to torrc or run scripts\setup-torrc.ps1.
+# Paths are relative to TorProxy's Tor working directory (bundle\tor).
+
+Log notice file ../../tor-fast.log
+SocksPort 127.0.0.1:9150
+ControlPort 127.0.0.1:9051
+CookieAuthentication 1
+
+DataDirectory ../../tor-data-fast1
+GeoIPFile ../data/geoip
+GeoIPv6File ../data/geoip6
+
+# WebTunnel bridges (optional).
+# If Tor is blocked in your network, get your own bridges (for example, via
+# Tor Browser or https://bridges.torproject.org/), uncomment the lines below
+# and replace the example bridge with your bridge lines.
+#
+# ClientTransportPlugin webtunnel exec ./pluggable_transports/lyrebird.exe
+# UseBridges 1
+# Bridge webtunnel <ip>:443 <fingerprint> url=https://<host>/<path> ver=0.0.7
+
+# Optional: restrict exit nodes.
+# ExitNodes <fingerprint>,<fingerprint>
+# StrictNodes 1

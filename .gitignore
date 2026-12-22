@@ -1,0 +1,35 @@
+# Local Tor config (may contain private bridge lines)
+torrc
+torrc.default
+bridges.pool.txt
+list-general.txt
+
+# Temporary bridge benchmark files
+bridge-probe-*
+torproxy-moat-*
+
+# Tor state, cache and keys
+/data/
+tor-data-*/
+tor.pid
+
+# Runtime logs and state
+*.log
+*.out
+*.err
+original_autoconfig.txt
+settings.ini
+selected-apps.txt
+app-settings.ini
+de-exits.json
+
+# Local screenshot (may contain user paths and installed apps)
+settings-preview.png
+
+# Backups and build output
+*.zip
+*.bak
+*.tmp
+bin/
+obj/
+.vs/
