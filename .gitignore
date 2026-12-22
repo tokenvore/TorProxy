@@ -2,7 +2,6 @@
 torrc
 torrc.default
 bridges.pool.txt
-list-general.txt
 
 # Temporary bridge benchmark files
 bridge-probe-*
