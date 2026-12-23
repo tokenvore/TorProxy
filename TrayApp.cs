@@ -126,6 +126,7 @@ namespace TorUploadTray
         private volatile bool _bridgeOptimizePending;
         private string _bridgeOptimizeReason = "";
         private bool _bridgeOptimizeTriedThisSession;
+        private int _bridgeOptimizeGeneration;
         private SettingsForm _settingsForm;
         private bool _enabled;
 
@@ -684,7 +685,7 @@ namespace TorUploadTray
             catch { return false; }
         }
 
-        private BridgeProbeResult ProbeBridge(BridgeCandidate candidate)
+        private BridgeProbeResult ProbeBridge(BridgeCandidate candidate, int generation)
         {
             BridgeProbeResult result = new BridgeProbeResult();
             result.Candidate = candidate;
@@ -738,14 +739,15 @@ namespace TorUploadTray
                     Stopwatch sw = Stopwatch.StartNew();
                     while (sw.ElapsedMilliseconds < 15000)
                     {
+                        if (!IsBridgeOptimizationCurrent(generation)) break;
                         if (p.HasExited) break;
                         if (FileContains(logPath, "Bootstrapped 100%")) { result.Bootstrapped = true; break; }
                         Thread.Sleep(200);
                     }
                     result.BootMs = (int)sw.ElapsedMilliseconds;
-                    if (result.Bootstrapped)
+                    if (result.Bootstrapped && IsBridgeOptimizationCurrent(generation))
                     {
-                        for (int attempt = 0; attempt < 2; attempt++)
+                        for (int attempt = 0; attempt < 2 && IsBridgeOptimizationCurrent(generation); attempt++)
                         {
                             double speed = MeasureSocksSpeed(port);
                             if (speed > 0) { result.Speed = speed; break; }
@@ -894,12 +896,19 @@ namespace TorUploadTray
             File.WriteAllText(_torrc, string.Join(Environment.NewLine, kept.ToArray()) + Environment.NewLine, new UTF8Encoding(false));
         }
 
-        private bool WaitForTorBootstrap(int seconds)
+        private bool IsBridgeOptimizationCurrent(int generation)
+        {
+            return generation == Thread.VolatileRead(ref _bridgeOptimizeGeneration);
+        }
+
+        private bool WaitForTorBootstrap(int seconds, int generation)
         {
             DateTime deadline = DateTime.UtcNow.AddSeconds(seconds);
             while (DateTime.UtcNow < deadline)
             {
+                if (!IsBridgeOptimizationCurrent(generation)) return false;
                 Thread.Sleep(700);
+                if (!IsBridgeOptimizationCurrent(generation)) return false;
                 if (!IsOurTorRunning()) continue;
                 if (TorBootstrapProgress() >= 100) return true;
             }
@@ -908,11 +917,14 @@ namespace TorUploadTray
 
         private void RunBridgeOptimization(string reason)
         {
+            int generation = Thread.VolatileRead(ref _bridgeOptimizeGeneration);
             WriteMonitorLog("BRIDGE-OPTIMIZE start (" + reason + ")");
             try
             {
                 List<BridgeCandidate> oldPool = LoadBridgePool();
+                if (!IsBridgeOptimizationCurrent(generation)) return;
                 List<BridgeCandidate> fresh = FetchMoatCandidates();
+                if (!IsBridgeOptimizationCurrent(generation)) return;
                 List<BridgeCandidate> merged = BridgePool.Merge(fresh, oldPool, 20);
                 if (merged.Count > 0) SaveBridgePool(merged);
 
@@ -928,7 +940,9 @@ namespace TorUploadTray
                 List<BridgeCandidate> first = TakeCandidates(web.Count > 0 ? web : other, currentKey, 5);
                 foreach (BridgeCandidate c in first)
                 {
-                    BridgeProbeResult r = ProbeBridge(c);
+                    if (!IsBridgeOptimizationCurrent(generation)) return;
+                    BridgeProbeResult r = ProbeBridge(c, generation);
+                    if (!IsBridgeOptimizationCurrent(generation)) return;
                     results.Add(r);
                     WriteMonitorLog("BRIDGE-TEST " + BridgePool.Key(c.Line) + " boot=" + (r.Bootstrapped ? r.BootMs.ToString() : "-") +
                                     "ms speed=" + ((int)(r.Speed / 1024)).ToString() + "KB/s" + (r.Error == null ? "" : " err=" + r.Error));
@@ -938,7 +952,9 @@ namespace TorUploadTray
                 {
                     foreach (BridgeCandidate c in TakeCandidates(other, currentKey, 3))
                     {
-                        BridgeProbeResult r = ProbeBridge(c);
+                        if (!IsBridgeOptimizationCurrent(generation)) return;
+                        BridgeProbeResult r = ProbeBridge(c, generation);
+                        if (!IsBridgeOptimizationCurrent(generation)) return;
                         results.Add(r);
                         WriteMonitorLog("BRIDGE-TEST " + BridgePool.Key(c.Line) + " boot=" + (r.Bootstrapped ? r.BootMs.ToString() : "-") +
                                         "ms speed=" + ((int)(r.Speed / 1024)).ToString() + "KB/s" + (r.Error == null ? "" : " err=" + r.Error));
@@ -958,10 +974,15 @@ namespace TorUploadTray
                     return;
                 }
 
+                if (!IsBridgeOptimizationCurrent(generation)) return;
                 ApplyBridgeChoice(best.Candidate);
+                if (!IsBridgeOptimizationCurrent(generation)) return;
                 StopTor();
+                if (!IsBridgeOptimizationCurrent(generation)) return;
                 StartTorIfNeeded();
-                if (WaitForTorBootstrap(22))
+                bool bootstrapped = WaitForTorBootstrap(22, generation);
+                if (!IsBridgeOptimizationCurrent(generation)) return;
+                if (bootstrapped)
                 {
                     WriteMonitorLog("BRIDGE-SWITCHED to " + BridgePool.Key(best.Candidate.Line));
                     _lastRebuildUtc = DateTime.UtcNow;
@@ -971,6 +992,7 @@ namespace TorUploadTray
                     WriteMonitorLog("BRIDGE-SWITCH failed to bootstrap; rolling back");
                     ApplyBridgeChoice(new BridgeCandidate(previousLine));
                     StopTor();
+                    if (!IsBridgeOptimizationCurrent(generation)) return;
                     StartTorIfNeeded();
                 }
             }
@@ -980,14 +1002,17 @@ namespace TorUploadTray
             }
             finally
             {
-                _lastMonitorSampleUtc = DateTime.MinValue;
-                _lastRateUtc = DateTime.MinValue;
-                _slowTicks = 0;
-                _slowBytes = 0;
-                _lastActivityUtc = DateTime.MinValue;
-                _suppressUntilUtc = DateTime.UtcNow.AddSeconds(20);
-                _bridgeOptimizeTriedThisSession = true;
-                _bridgeOptimizePending = false;
+                if (IsBridgeOptimizationCurrent(generation))
+                {
+                    _lastMonitorSampleUtc = DateTime.MinValue;
+                    _lastRateUtc = DateTime.MinValue;
+                    _slowTicks = 0;
+                    _slowBytes = 0;
+                    _lastActivityUtc = DateTime.MinValue;
+                    _suppressUntilUtc = DateTime.UtcNow.AddSeconds(20);
+                    _bridgeOptimizeTriedThisSession = true;
+                    _bridgeOptimizePending = false;
+                }
             }
         }
 
@@ -1455,6 +1480,7 @@ namespace TorUploadTray
             try
             {
                 DateTime now = DateTime.UtcNow;
+                Interlocked.Increment(ref _bridgeOptimizeGeneration);
                 _enabledAtUtc = now;
                 _suppressUntilUtc = now.AddSeconds(20);
                 _lastMonitorSampleUtc = DateTime.MinValue;
@@ -1485,6 +1511,8 @@ namespace TorUploadTray
 
         private void Disable()
         {
+            Interlocked.Increment(ref _bridgeOptimizeGeneration);
+            _bridgeOptimizePending = false;
             SetAutoConfig(false);
             _appsLaunchedAtUtc = DateTime.MinValue;
             AppRouting.StopProxyLaneHost(_root);
