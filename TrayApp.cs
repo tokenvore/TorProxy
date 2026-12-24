@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("TorProxy")]
 [assembly: AssemblyDescription("TorProxy — быстрый Tor-маршрут для сайтов и приложений")]
 [assembly: AssemblyProduct("TorProxy")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace TorUploadTray
 {
@@ -70,6 +70,7 @@ namespace TorUploadTray
         private const int SlowTriggerTicks = 12;
         private const long SlowTriggerBytes = 64 * 1024;
         private const int RebuildCooldownSeconds = 300;
+        private const int BootstrapStallSeconds = 60;
         private const string DefaultListContent =
             "# list-general.txt — сайты, которые идут через Tor.\n" +
             "# Один домен на строку; поддомены учитываются автоматически.\n" +
@@ -923,8 +924,17 @@ namespace TorUploadTray
             {
                 List<BridgeCandidate> oldPool = LoadBridgePool();
                 if (!IsBridgeOptimizationCurrent(generation)) return;
-                List<BridgeCandidate> fresh = FetchMoatCandidates();
-                if (!IsBridgeOptimizationCurrent(generation)) return;
+                List<BridgeCandidate> fresh = new List<BridgeCandidate>();
+                int bootstrapProgress = TorBootstrapProgress();
+                if (bootstrapProgress >= 100)
+                {
+                    fresh = FetchMoatCandidates();
+                    if (!IsBridgeOptimizationCurrent(generation)) return;
+                }
+                else
+                {
+                    WriteMonitorLog("BRIDGE-MOAT skipped: Tor not connected (bootstrap=" + bootstrapProgress + "%)");
+                }
                 List<BridgeCandidate> merged = BridgePool.Merge(fresh, oldPool, 20);
                 if (merged.Count > 0) SaveBridgePool(merged);
 
@@ -1049,7 +1059,8 @@ namespace TorUploadTray
                 // and re-check the pool whenever a rebuild was requested.
                 try
                 {
-                    if (_bridgeOptimizePending && TorBootstrapProgress() >= 100)
+                    int bootstrapProgress = TorBootstrapProgress();
+                    if (_bridgeOptimizePending)
                     {
                         string reason = _bridgeOptimizeReason;
                         _bridgeOptimizeReason = "";
@@ -1057,11 +1068,20 @@ namespace TorUploadTray
                         RunBridgeOptimization(reason);
                         return;
                     }
-                    if (!_bridgeOptimizeTriedThisSession && now >= _suppressUntilUtc &&
-                        TorBootstrapProgress() >= 100)
+                    if (!_bridgeOptimizeTriedThisSession && now >= _suppressUntilUtc)
                     {
-                        RunBridgeOptimization("startup");
-                        return;
+                        if (bootstrapProgress >= 100)
+                        {
+                            RunBridgeOptimization("startup");
+                            return;
+                        }
+                        if ((now - _enabledAtUtc).TotalSeconds >= BootstrapStallSeconds)
+                        {
+                            WriteMonitorLog("BRIDGE-STALL bootstrap=" + bootstrapProgress + "% after " +
+                                            ((int)(now - _enabledAtUtc).TotalSeconds).ToString() + "s -> trying alternatives");
+                            RunBridgeOptimization("bootstrap-stalled");
+                            return;
+                        }
                     }
                 }
                 catch { }
